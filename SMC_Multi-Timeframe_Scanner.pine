@@ -1,0 +1,364 @@
+//@version=5
+indicator("SMC Multi-Timeframe Scanner", overlay=true, max_bars_back=500)
+
+// ============================================
+// INPUTS
+// ============================================
+// Order Block Settings
+ob_lookback = input.int(5, "OB Lookback", minval=1, maxval=50)
+show_ob = input.bool(true, "Show Order Blocks")
+ob_bull_color = input.color(color.green, "Bullish OB Color")
+ob_bear_color = input.color(color.red, "Bearish OB Color")
+
+// Fair Value Gap Settings
+show_fvg = input.bool(true, "Show Fair Value Gaps")
+fvg_bull_color = input.color(color.new(color.green, 80), "Bullish FVG Color")
+fvg_bear_color = input.color(color.new(color.red, 80), "Bearish FVG Color")
+
+// BOS/CHoCH Settings
+swing_period = input.int(5, "Swing Period", minval=2, maxval=50)
+show_bos = input.bool(true, "Show Break of Structure")
+show_choch = input.bool(true, "Show Change of Character")
+bos_bull_color = input.color(color.blue, "Bullish BOS Color")
+bos_bear_color = input.color(color.maroon, "Bearish BOS Color")
+
+// Liquidity Sweep Settings
+show_liq_sweep = input.bool(true, "Show Liquidity Sweeps")
+sweep_threshold = input.float(0.1, "Sweep Threshold %", minval=0.01, maxval=5) / 100
+
+// Multi-Timeframe Settings
+use_mtf = input.bool(true, "Use Multi-Timeframe")
+higher_tf = input.timeframe("60", "Higher Timeframe")
+
+// Alert Settings
+alert_on_bos = input.bool(true, "Alert on BOS")
+alert_on_choch = input.bool(true, "Alert on CHoCH")
+alert_on_ob = input.bool(true, "Alert on Order Block")
+alert_on_fvg = input.bool(true, "Alert on FVG")
+alert_on_sweep = input.bool(true, "Alert on Liquidity Sweep")
+
+// ============================================
+// FUNCTIONS
+// ============================================
+
+// Identify Swing Highs and Lows
+get_swings(period) =>
+    swing_high = ta.highest(high, period * 2 + 1) == high[period]
+    swing_low = ta.lowest(low, period * 2 + 1) == low[period]
+    [swing_high, swing_low]
+
+// Find Order Blocks
+find_order_blocks(lookback) =>
+    var float[] ob_bull_high = array.new_float(0)
+    var float[] ob_bull_low = array.new_float(0)
+    var float[] ob_bear_high = array.new_float(0)
+    var float[] ob_bear_low = array.new_float(0)
+    var int[] ob_bull_index = array.new_int(0)
+    var int[] ob_bear_index = array.new_int(0)
+    
+    bullish_ob = false
+    bearish_ob = false
+    ob_high = 0.0
+    ob_low = 0.0
+    
+    if bar_index >= lookback
+        // Bullish OB: Previous bearish candle broken to upside
+        for i = 0 to lookback - 1
+            if close[i+1] < open[i+1]  // Bearish candle
+                if high > high[i+1]  // Break above bearish candle high
+                    bullish_ob := true
+                    ob_high := high[i+1]
+                    ob_low := low[i+1]
+                    array.push(ob_bull_index, bar_index - i - 1)
+                    array.push(ob_bull_high, ob_high)
+                    array.push(ob_bull_low, ob_low)
+                    break
+        
+        // Bearish OB: Previous bullish candle broken to downside
+        for i = 0 to lookback - 1
+            if close[i+1] > open[i+1]  // Bullish candle
+                if low < low[i+1]  // Break below bullish candle low
+                    bearish_ob := true
+                    ob_high := high[i+1]
+                    ob_low := low[i+1]
+                    array.push(ob_bear_index, bar_index - i - 1)
+                    array.push(ob_bear_high, ob_high)
+                    array.push(ob_bear_low, ob_low)
+                    break
+    
+    [bullish_ob, bearish_ob, ob_high, ob_low, ob_bull_index, ob_bull_high, ob_bull_low, ob_bear_index, ob_bear_high, ob_bear_low]
+
+// Find Fair Value Gaps
+find_fvg() =>
+    bullish_fvg = low > high[2]
+    bearish_fvg = high < low[2]
+    
+    fvg_top = bullish_fvg ? low : bearish_fvg ? low[2] : na
+    fvg_bottom = bullish_fvg ? high[2] : bearish_fvg ? high : na
+    
+    [bullish_fvg, bearish_fvg, fvg_top, fvg_bottom]
+
+// Find BOS and CHoCH
+find_bos_choch(swing_high, swing_low) =>
+    var float[] bos_levels = array.new_float(0)
+    var bool[] bos_directions = array.new_bool(0)  // true = bullish, false = bearish
+    
+    bos_bullish = false
+    bos_bearish = false
+    bos_level = 0.0
+    
+    choch_bullish = false
+    choch_bearish = false
+    choch_level = 0.0
+    
+    // BOS Detection
+    if swing_high[1]
+        for i = 0 to 500
+            if close[i] > high[i+1]
+                bos_bullish := true
+                bos_level := high[i+1]
+                break
+    
+    if swing_low[1]
+        for i = 0 to 500
+            if close[i] < low[i+1]
+                bos_bearish := true
+                bos_level := low[i+1]
+                break
+    
+    // CHoCH Detection (requires confirmed trend)
+    if bar_index >= 10
+        // Bullish CHoCH - End of downtrend
+        lower_low1 = low[1] < low[2] and low[2] < low[3]
+        if lower_low1 and close > ta.highest(high, 5)[1]
+            choch_bullish := true
+            choch_level := ta.highest(high, 5)[1]
+        
+        // Bearish CHoCH - End of uptrend
+        higher_high1 = high[1] > high[2] and high[2] > high[3]
+        if higher_high1 and close < ta.lowest(low, 5)[1]
+            choch_bearish := true
+            choch_level := ta.lowest(low, 5)[1]
+    
+    [bos_bullish, bos_bearish, bos_level, choch_bullish, choch_bearish, choch_level]
+
+// Find Liquidity Sweeps
+find_liquidity_sweeps(swing_high, swing_low, threshold) =>
+    sweep_high = false
+    sweep_low = false
+    sweep_level = 0.0
+    
+    // Check for sweep above swing highs
+    if swing_high[1]
+        sweep_high := (ta.highest(high, 3)[1] > high[1] * (1 + threshold)) and 
+                      (close[1] < high[1])
+        if sweep_high
+            sweep_level := high[1]
+    
+    // Check for sweep below swing lows
+    if swing_low[1]
+        sweep_low := (ta.lowest(low, 3)[1] < low[1] * (1 - threshold)) and 
+                     (close[1] > low[1])
+        if sweep_low
+            sweep_level := low[1]
+    
+    [sweep_high, sweep_low, sweep_level]
+
+// Multi-Timeframe Analysis
+get_higher_tf_data(tf) =>
+    [high_tf, low_tf, close_tf] = request.security(syminfo.tickerid, tf, [high, low, close])
+    [high_tf, low_tf, close_tf]
+
+// Calculate Signal Strength
+calculate_strength(signal_type, direction) =>
+    strength = 0
+    
+    // Volume factor
+    vol_factor = volume / ta.sma(volume, 20)
+    
+    // Price action factor
+    candle_size = math.abs(close - open) / (high - low)
+    
+    // Combine factors
+    if signal_type == "OB"
+        strength := math.min(100, vol_factor * 30 + candle_size * 40 + 30)
+    else if signal_type == "BOS"
+        strength := 85
+    else if signal_type == "CHOCH"
+        strength := 95
+    else if signal_type == "LIQ_SWEEP"
+        strength := 80
+    else
+        strength := 50
+    
+    strength
+
+// ============================================
+// MAIN LOGIC
+// ============================================
+
+// Get swing points
+[swing_high, swing_low] = get_swings(swing_period)
+
+// Get Order Blocks
+[bull_ob, bear_ob, ob_high, ob_low, ob_bull_idx, ob_bull_hi, ob_bull_lo, ob_bear_idx, ob_bear_hi, ob_bear_lo] = 
+    find_order_blocks(ob_lookback)
+
+// Get Fair Value Gaps
+[bull_fvg, bear_fvg, fvg_top, fvg_bottom] = find_fvg()
+
+// Get BOS and CHoCH
+[bos_bull, bos_bear, bos_lvl, choch_bull, choch_bear, choch_lvl] = 
+    find_bos_choch(swing_high, swing_low)
+
+// Get Liquidity Sweeps
+[sweep_h, sweep_l, sweep_lvl] = find_liquidity_sweeps(swing_high, swing_low, sweep_threshold)
+
+// Higher Timeframe Data
+var float htf_high = na
+var float htf_low = na
+var float htf_close = na
+var int htf_bos_bull = 0
+var int htf_bos_bear = 0
+
+if use_mtf
+    [htf_high, htf_low, htf_close] = get_higher_tf_data(higher_tf)
+
+// ============================================
+// PLOTTING
+// ============================================
+
+// Plot Swing Points
+plotshape(swing_high and show_bos, title="Swing High", location=location.abovebar, 
+          color=color.red, style=shape.triangledown, size=size.small)
+plotshape(swing_low and show_bos, title="Swing Low", location=location.belowbar, 
+          color=color.green, style=shape.triangleup, size=size.small)
+
+// Plot Order Blocks
+if show_ob
+    // Plot historical bullish OBs
+    for i = 0 to array.size(ob_bull_idx) - 1
+        idx = array.get(ob_bull_idx, i)
+        ob_hi = array.get(ob_bull_hi, i)
+        ob_lo = array.get(ob_bull_lo, i)
+        
+        if bar_index - idx < 500
+            box.new(idx, ob_hi, idx + 5, ob_lo, 
+                    bgcolor=color.new(color.green, 85), 
+                    border_color=color.green, 
+                    border_width=1)
+    
+    // Plot historical bearish OBs
+    for i = 0 to array.size(ob_bear_idx) - 1
+        idx = array.get(ob_bear_idx, i)
+        ob_hi = array.get(ob_bear_hi, i)
+        ob_lo = array.get(ob_bear_lo, i)
+        
+        if bar_index - idx < 500
+            box.new(idx, ob_hi, idx + 5, ob_lo, 
+                    bgcolor=color.new(color.red, 85), 
+                    border_color=color.red, 
+                    border_width=1)
+    
+    // Current OB signals
+    plotshape(bull_ob and show_ob, title="Bullish OB", location=location.belowbar,
+              color=ob_bull_color, style=shape.labelup, size=size.tiny,
+              text="OB")
+    plotshape(bear_ob and show_ob, title="Bearish OB", location=location.abovebar,
+              color=ob_bear_color, style=shape.labeldown, size=size.tiny,
+              text="OB")
+
+// Plot Fair Value Gaps
+if show_fvg
+    bgcolor(bull_fvg ? fvg_bull_color : na, title="Bullish FVG Background")
+    bgcolor(bear_fvg ? fvg_bear_color : na, title="Bearish FVG Background")
+    
+    plotshape(bull_fvg, title="Bullish FVG", location=location.belowbar,
+              color=color.green, style=shape.diamond, size=size.tiny)
+    plotshape(bear_fvg, title="Bearish FVG", location=location.abovebar,
+              color=color.red, style=shape.diamond, size=size.tiny)
+
+// Plot BOS
+if show_bos
+    plotshape(bos_bull, title="Bullish BOS", location=location.belowbar,
+              color=bos_bull_color, style=shape.triangleup, size=size.small,
+              text="BOS")
+    plotshape(bos_bear, title="Bearish BOS", location=location.abovebar,
+              color=bos_bear_color, style=shape.triangledown, size=size.small,
+              text="BOS")
+
+// Plot CHoCH
+if show_choch
+    plotshape(choch_bull, title="Bullish CHoCH", location=location.belowbar,
+              color=color.new(color.blue, 0), style=shape.circle, size=size.large,
+              text="CHoCH")
+    plotshape(choch_bear, title="Bearish CHoCH", location=location.abovebar,
+              color=color.new(color.red, 0), style=shape.circle, size=size.large,
+              text="CHoCH")
+
+// Plot Liquidity Sweeps
+if show_liq_sweep
+    plotshape(sweep_h, title="Liquidity Sweep High", location=location.abovebar,
+              color=color.purple, style=shape.xcross, size=size.normal,
+              text="Sweep")
+    plotshape(sweep_l, title="Liquidity Sweep Low", location=location.belowbar,
+              color=color.orange, style=shape.xcross, size=size.normal,
+              text="Sweep")
+
+// ============================================
+// INFO PANEL
+// ============================================
+var table info_table = table.new(position.top_right, 4, 6, bgcolor=color.new(color.black, 90))
+
+if barstate.islast
+    // Count active signals
+    ob_count = (bull_ob ? 1 : 0) + (bear_ob ? 1 : 0)
+    fvg_count = (bull_fvg ? 1 : 0) + (bear_fvg ? 1 : 0)
+    bos_count = (bos_bull ? 1 : 0) + (bos_bear ? 1 : 0)
+    choch_count = (choch_bull ? 1 : 0) + (choch_bear ? 1 : 0)
+    sweep_count = (sweep_h ? 1 : 0) + (sweep_l ? 1 : 0)
+    
+    // Calculate confluence
+    total_bullish = (bull_ob ? 1 : 0) + (bull_fvg ? 1 : 0) + (bos_bull ? 1 : 0) + (choch_bull ? 1 : 0) + (sweep_l ? 1 : 0)
+    total_bearish = (bear_ob ? 1 : 0) + (bear_fvg ? 1 : 0) + (bos_bear ? 1 : 0) + (choch_bear ? 1 : 0) + (sweep_h ? 1 : 0)
+    confluence = total_bullish + total_bearish
+    
+    // Populate table
+    table.cell(info_table, 0, 0, "SMC Signals", text_color=color.white, text_size=size.large)
+    table.cell(info_table, 0, 1, "Order Blocks: " + str.tostring(ob_count), text_color=color.white)
+    table.cell(info_table, 0, 2, "FVG: " + str.tostring(fvg_count), text_color=color.white)
+    table.cell(info_table, 0, 3, "BOS: " + str.tostring(bos_count), text_color=color.white)
+    table.cell(info_table, 0, 4, "CHoCH: " + str.tostring(choch_count), text_color=color.white)
+    table.cell(info_table, 0, 5, "Liquidity Sweeps: " + str.tostring(sweep_count), text_color=color.white)
+    
+    table.cell(info_table, 2, 1, "Bullish: " + str.tostring(total_bullish), text_color=color.green)
+    table.cell(info_table, 2, 2, "Bearish: " + str.tostring(total_bearish), text_color=color.red)
+    table.cell(info_table, 2, 3, "Confluence: " + str.tostring(confluence) + "/10", text_color=color.yellow)
+    
+    // Trend direction
+    trend = total_bullish > total_bearish ? "BULLISH" : total_bearish > total_bullish ? "BEARISH" : "NEUTRAL"
+    trend_color = total_bullish > total_bearish ? color.green : total_bearish > total_bullish ? color.red : color.gray
+    table.cell(info_table, 2, 4, "Trend: " + trend, text_color=trend_color, text_size=size.large)
+
+// ============================================
+// ALERTS
+// ============================================
+if alert_on_bos and (bos_bull or bos_bear)
+    direction = bos_bull ? "BULLISH" : "BEARISH"
+    alert("BOS Signal - " + direction + " on " + syminfo.tickerid + " at " + str.tostring(close), alert.freq_once_per_bar)
+
+if alert_on_choch and (choch_bull or choch_bear)
+    direction = choch_bull ? "BULLISH" : "BEARISH"
+    alert("CHoCH Signal - " + direction + " on " + syminfo.tickerid + " at " + str.tostring(close), alert.freq_once_per_bar_close)
+
+if alert_on_ob and (bull_ob or bear_ob)
+    direction = bull_ob ? "BULLISH" : "BEARISH"
+    alert("Order Block - " + direction + " on " + syminfo.tickerid + " at " + str.tostring(close), alert.freq_once_per_bar)
+
+if alert_on_fvg and (bull_fvg or bear_fvg)
+    direction = bull_fvg ? "BULLISH" : "BEARISH"
+    alert("FVG - " + direction + " on " + syminfo.tickerid + " at " + str.tostring(close), alert.freq_once_per_bar)
+
+if alert_on_sweep and (sweep_h or sweep_l)
+    direction = sweep_h ? "HIGH" : "LOW"
+    alert("Liquidity Sweep - " + direction + " on " + syminfo.tickerid + " at " + str.tostring(close), alert.freq_once_per_bar)
